@@ -24,20 +24,127 @@ const banner = `
                     [ TCP Port Scanner ]
 `
 
-func printBanner() {
-	fmt.Println(banner)
+// how long to wait for a service to send its greeting after connecting
+const bannerTimeout = 1 * time.Second
+
+// max length of a banner shown in the results
+const maxBannerLen = 60
+
+// well-known TCP ports and the service usually running on them
+var commonServices = map[int]string{
+	20:    "ftp-data",
+	21:    "ftp",
+	22:    "ssh",
+	23:    "telnet",
+	25:    "smtp",
+	53:    "dns",
+	67:    "dhcp",
+	69:    "tftp",
+	80:    "http",
+	110:   "pop3",
+	111:   "rpcbind",
+	123:   "ntp",
+	135:   "msrpc",
+	137:   "netbios-ns",
+	139:   "netbios-ssn",
+	143:   "imap",
+	161:   "snmp",
+	389:   "ldap",
+	443:   "https",
+	445:   "smb",
+	465:   "smtps",
+	514:   "syslog",
+	587:   "submission",
+	631:   "ipp",
+	636:   "ldaps",
+	873:   "rsync",
+	993:   "imaps",
+	995:   "pop3s",
+	1433:  "mssql",
+	1521:  "oracle",
+	1883:  "mqtt",
+	2049:  "nfs",
+	2375:  "docker",
+	3000:  "dev-http",
+	3306:  "mysql",
+	3389:  "rdp",
+	5000:  "upnp",
+	5432:  "postgresql",
+	5672:  "amqp",
+	5900:  "vnc",
+	6379:  "redis",
+	6443:  "kubernetes",
+	8000:  "http-alt",
+	8080:  "http-proxy",
+	8443:  "https-alt",
+	9000:  "http-alt",
+	9092:  "kafka",
+	9200:  "elasticsearch",
+	11211: "memcached",
+	27017: "mongodb",
 }
 
-func worker(ports <-chan int, results chan<- int, hostName string, timeout time.Duration, wg *sync.WaitGroup, scanned *int64) {
+// scanResult describes an open port found by a worker
+type scanResult struct {
+	port   int
+	banner string
+}
+
+func printBanner() {
+	fmt.Print(banner + "\n")
+}
+
+// serviceName returns the common service for a port, or "unknown"
+func serviceName(port int) string {
+	if name, ok := commonServices[port]; ok {
+		return name
+	}
+	return "unknown"
+}
+
+// cleanBanner keeps the first line of a service greeting, drops
+// non-printable characters and truncates it so it fits on one line
+func cleanBanner(raw []byte) string {
+	line := string(raw)
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = line[:i]
+	}
+	line = strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return -1
+		}
+		return r
+	}, line)
+	line = strings.TrimSpace(line)
+	if len(line) > maxBannerLen {
+		line = line[:maxBannerLen] + "..."
+	}
+	return line
+}
+
+// scanPort tries to connect to host:port. If the port is open it waits
+// briefly for the service to send a greeting (e.g. SSH, FTP, SMTP) and
+// returns it as the banner. Services that wait for the client to speak
+// first (e.g. HTTP) return an empty banner.
+func scanPort(hostName string, port int, timeout time.Duration) (open bool, bannerText string) {
+	addr := net.JoinHostPort(hostName, strconv.Itoa(port))
+	conn, err := net.DialTimeout("tcp", addr, timeout)
+	if err != nil {
+		return false, ""
+	}
+	defer conn.Close()
+
+	conn.SetReadDeadline(time.Now().Add(bannerTimeout))
+	buf := make([]byte, 256)
+	n, _ := conn.Read(buf)
+	return true, cleanBanner(buf[:n])
+}
+
+func worker(ports <-chan int, results chan<- scanResult, hostName string, timeout time.Duration, wg *sync.WaitGroup, scanned *int64) {
 	defer wg.Done()
 	for port := range ports {
-		addr := fmt.Sprintf("%s:%d", strings.TrimSpace(hostName), port)
-		conn, err := net.DialTimeout("tcp", addr, timeout)
-		if err == nil {
-			conn.Close()
-			results <- port
-		} else {
-			results <- 0
+		if open, bannerText := scanPort(hostName, port, timeout); open {
+			results <- scanResult{port: port, banner: bannerText}
 		}
 		atomic.AddInt64(scanned, 1)
 	}
@@ -48,8 +155,8 @@ func main() {
 
 	workerCount := runtime.NumCPU() * 20
 	ports := make(chan int, 100)
-	results := make(chan int, workerCount)
-	var openPorts []int
+	results := make(chan scanResult, workerCount)
+	var openPorts []scanResult
 	var wg sync.WaitGroup
 	var scanned int64
 
@@ -107,23 +214,22 @@ func main() {
 	}()
 
 	for result := range results {
-		if result != 0 {
-			openPorts = append(openPorts, result)
-		}
+		openPorts = append(openPorts, result)
 	}
 
 	done <- true
 	fmt.Printf("\rProgress: %d/%d ports scanned\n", totalPorts, totalPorts)
 
-	sort.Ints(openPorts)
+	sort.Slice(openPorts, func(i, j int) bool { return openPorts[i].port < openPorts[j].port })
 	fmt.Println("\n--- Scan Complete ---")
 	if len(openPorts) == 0 {
 		fmt.Println("No open ports found")
 	} else {
 		fmt.Printf("Scanned %d ports on %s\n", totalPorts, hostName)
 		fmt.Printf("Found %d open port(s):\n\n", len(openPorts))
-		for _, port := range openPorts {
-			fmt.Printf("  [OPEN] %d\n", port)
+		fmt.Printf("  %-6s %-7s %-15s %s\n", "STATE", "PORT", "SERVICE", "BANNER")
+		for _, r := range openPorts {
+			fmt.Printf("  %-6s %-7d %-15s %s\n", "[OPEN]", r.port, serviceName(r.port), r.banner)
 		}
 	}
 	fmt.Println()

@@ -1,50 +1,51 @@
-# Port-Scanner
+# Port Scanner
 
-A simple and fast **TCP port scanner written in Go**, designed to scan a target host over a user-defined port range and report open ports with a clean terminal interface.
-
-This project was built to explore **network programming**, **concurrency**, and **system-level tooling** using Golang.
-
----
+A concurrent TCP port scanner I built from scratch in Go to learn network programming and concurrency. It scans a host over a port range, identifies common services, and grabs service banners. It uses only the standard library.
 
 ## Features
 
-- Fast TCP port scanning  
-- Custom port range selection  
-- Interactive CLI prompts  
-- Scan progress indicator  
-- ASCII banner for clear startup output  
-- Written in pure Go (no external dependencies)
+- Concurrent scanning with a worker pool of goroutines
+- Service detection for common ports (ssh, http, mysql, ...)
+- Banner grabbing to show the software running on a port (e.g. `SSH-2.0-OpenSSH_9.6`)
+- Live progress indicator
+- Unit tests, including tests against real local TCP servers
 
----
+## How It Works
 
-## Project Structure
-```
-.
-├── portscanner.go # Main application logic
-├── go.mod # Go module definition
-├── README.md # Project documentation
-└── .idea/ # IDE configuration (optional)
-`
-```
+1. Ports are sent through a channel to a pool of worker goroutines.
+2. Each worker attempts a TCP connection with a timeout. If the port is open, it waits briefly for the service's greeting (the banner).
+3. Open ports are collected, sorted, and printed with their service name and banner.
 
----
+A shared atomic counter tracks progress without locks, and a `sync.WaitGroup` signals when all workers have finished.
 
-## 🛠️ Requirements
+## Usage
 
-- **Go 1.20+** installed  
-    https://go.dev/dl/
+Requires Go 1.25+.
 
----
-
-## 🚀 Getting Started
-
-### 1️⃣ Clone the repository
 ```bash
 git clone https://github.com/Mohamed-Elwasila/Port-Scanner.git
 cd Port-Scanner
-```
-### 2️⃣ Run the scanner
-```bash
 go run portscanner.go
 ```
 
+```
+Scanned 1025 ports on 192.168.1.10
+Found 3 open port(s):
+
+  STATE  PORT    SERVICE         BANNER
+  [OPEN] 21      ftp             220 (vsFTPd 3.0.5)
+  [OPEN] 22      ssh             SSH-2.0-OpenSSH_9.6
+  [OPEN] 80      http
+```
+
+Run the tests:
+
+```bash
+go test -v ./...
+```
+
+## Author
+
+Built by **Mohamed Elwasila** ([GitHub](https://github.com/Mohamed-Elwasila)).
+
+> Only scan hosts you own or have permission to test.
