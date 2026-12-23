@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"net"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -112,5 +115,79 @@ func TestScanPortClosed(t *testing.T) {
 
 	if open, _ := scanPort("127.0.0.1", port, time.Second); open {
 		t.Errorf("expected port %d to be closed", port)
+	}
+}
+
+func TestCleanBannerKeepsCharactersWhole(t *testing.T) {
+	got := cleanBanner([]byte("a" + strings.Repeat("é", 60)))
+	if strings.ContainsRune(got, '\uFFFD') || !strings.HasSuffix(got, "é...") {
+		t.Errorf("banner was cut in the middle of a character: %q", got)
+	}
+}
+
+func TestParsePorts(t *testing.T) {
+	tests := []struct {
+		spec string
+		want []int
+	}{
+		{"80", []int{80}},
+		{"443, 22,80", []int{22, 80, 443}},
+		{"20-23", []int{20, 21, 22, 23}},
+		{"22,20-23,22", []int{20, 21, 22, 23}},
+		{"65535", []int{65535}},
+	}
+	for _, tt := range tests {
+		got, err := parsePorts(tt.spec)
+		if err != nil || !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("parsePorts(%q) = %v, %v, want %v", tt.spec, got, err, tt.want)
+		}
+	}
+}
+
+func TestParsePortsRejectsBadInput(t *testing.T) {
+	for _, spec := range []string{"", "abc", "0", "65536", "-1", "80-", "100-50", "80,,443", "1-99999"} {
+		if ports, err := parsePorts(spec); err == nil {
+			t.Errorf("parsePorts(%q) = %v, want an error", spec, ports)
+		}
+	}
+}
+
+func TestRunRejectsBadArguments(t *testing.T) {
+	tests := [][]string{
+		{"-ports", "80"},
+		{"-host", "127.0.0.1", "-ports", "abc"},
+		{"-host", "127.0.0.1", "-workers", "0"},
+		{"-host", "127.0.0.1", "-timeout", "0s"},
+		{"-host", "127.0.0.1", "extra"},
+		{"-nonsense"},
+	}
+	for _, args := range tests {
+		var out, errOut bytes.Buffer
+		if code := run(args, strings.NewReader(""), &out, &errOut); code != 2 {
+			t.Errorf("run(%v) = %d, want 2", args, code)
+		}
+		if out.Len() != 0 || errOut.Len() == 0 {
+			t.Errorf("run(%v): the error belongs on the error stream", args)
+		}
+	}
+}
+
+func TestRunReportsUnknownHost(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"-host", "no-such-host.invalid"}, strings.NewReader(""), &out, &errOut); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+}
+
+func TestRunAsksWhenThereAreNoArguments(t *testing.T) {
+	port := startListener(t, func(net.Conn) {})
+
+	var out, errOut bytes.Buffer
+	answers := strings.NewReader("127.0.0.1\n" + strconv.Itoa(port) + "\n")
+	if code := run(nil, answers, &out, &errOut); code != 0 {
+		t.Fatalf("exit code = %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "Found 1 open port(s)") {
+		t.Errorf("unexpected output:\n%s", out.String())
 	}
 }

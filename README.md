@@ -7,6 +7,7 @@ A concurrent TCP port scanner I built from scratch in Go to learn network progra
 - Concurrent scanning with a worker pool of goroutines
 - Service detection for common ports (ssh, http, mysql, ...)
 - Banner grabbing to show the software running on a port (e.g. `SSH-2.0-OpenSSH_9.6`)
+- Port lists and ranges, checked before the scan starts
 - Live progress indicator
 - Unit tests, including tests against real local TCP servers
 
@@ -25,11 +26,12 @@ Requires Go 1.25+.
 ```bash
 git clone https://github.com/Mohamed-Elwasila/Port-Scanner.git
 cd Port-Scanner
-go run portscanner.go
+go build -o portscanner .
+./portscanner -host 192.168.1.10 -ports 1-1025
 ```
 
 ```
-Scanned 1025 ports on 192.168.1.10
+Scanned 1025 port(s) on 192.168.1.10
 Found 3 open port(s):
 
   STATE  PORT    SERVICE         BANNER
@@ -37,6 +39,15 @@ Found 3 open port(s):
   [OPEN] 22      ssh             SSH-2.0-OpenSSH_9.6
   [OPEN] 80      http
 ```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-host` | (required) | Host name or IP address |
+| `-ports` | `1-1024` | Single ports, lists and ranges |
+| `-timeout` | `400ms` | How long to wait for each connection |
+| `-workers` | 20 per CPU | How many ports to check at once |
+
+Run it with no flags and it asks for the host and ports instead.
 
 Run the tests:
 
