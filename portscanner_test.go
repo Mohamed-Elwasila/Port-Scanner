@@ -114,3 +114,10 @@ func TestScanPortClosed(t *testing.T) {
 		t.Errorf("expected port %d to be closed", port)
 	}
 }
+
+func TestCleanBannerKeepsCharactersWhole(t *testing.T) {
+	got := cleanBanner([]byte("a" + strings.Repeat("é", 60)))
+	if strings.ContainsRune(got, '\uFFFD') || !strings.HasSuffix(got, "é...") {
+		t.Errorf("banner was cut in the middle of a character: %q", got)
+	}
+}

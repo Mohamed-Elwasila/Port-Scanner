@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const banner = `
@@ -117,7 +118,11 @@ func cleanBanner(raw []byte) string {
 	}, line)
 	line = strings.TrimSpace(line)
 	if len(line) > maxBannerLen {
-		line = line[:maxBannerLen] + "..."
+		cut := maxBannerLen
+		for cut > 0 && !utf8.RuneStart(line[cut]) {
+			cut-- // do not cut a multi-byte character in half
+		}
+		line = line[:cut] + "..."
 	}
 	return line
 }
