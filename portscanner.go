@@ -2,7 +2,10 @@ package main
 
 import (
 	"bufio"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"runtime"
@@ -85,14 +88,62 @@ var commonServices = map[int]string{
 	27017: "mongodb",
 }
 
+const maxPort = 65535
+
 // scanResult describes an open port found by a worker
 type scanResult struct {
 	port   int
 	banner string
 }
 
-func printBanner() {
-	fmt.Print(banner + "\n")
+// config holds the scan settings, from flags or from the prompts
+type config struct {
+	host    string
+	ports   []int
+	timeout time.Duration
+	workers int
+}
+
+// parsePorts turns a list such as "22,80,8000-8100" into sorted, unique ports
+func parsePorts(spec string) ([]int, error) {
+	seen := make(map[int]bool)
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		first, last, isRange := strings.Cut(part, "-")
+		if part == "" || (isRange && (first == "" || last == "")) {
+			return nil, fmt.Errorf("invalid ports %q: use a list such as 22,80,8000-8100", spec)
+		}
+		from, err := parsePort(first)
+		if err != nil {
+			return nil, err
+		}
+		to := from
+		if isRange {
+			if to, err = parsePort(last); err != nil {
+				return nil, err
+			}
+		}
+		if to < from {
+			return nil, fmt.Errorf("port range %q is backwards", part)
+		}
+		for port := from; port <= to; port++ {
+			seen[port] = true
+		}
+	}
+	ports := make([]int, 0, len(seen))
+	for port := range seen {
+		ports = append(ports, port)
+	}
+	sort.Ints(ports)
+	return ports, nil
+}
+
+func parsePort(text string) (int, error) {
+	port, err := strconv.Atoi(strings.TrimSpace(text))
+	if err != nil || port < 1 || port > maxPort {
+		return 0, fmt.Errorf("invalid port %q: use a number from 1 to %d", text, maxPort)
+	}
+	return port, nil
 }
 
 // serviceName returns the common service for a port, or "unknown"
@@ -155,87 +206,131 @@ func worker(ports <-chan int, results chan<- scanResult, hostName string, timeou
 	}
 }
 
-func main() {
-	printBanner()
-
-	workerCount := runtime.NumCPU() * 20
+// scan checks every port in cfg and returns the open ones in order.
+// Progress is written to progress, which may be io.Discard.
+func scan(cfg config, progress io.Writer) []scanResult {
+	workerCount := min(cfg.workers, len(cfg.ports))
 	ports := make(chan int, 100)
 	results := make(chan scanResult, workerCount)
-	var openPorts []scanResult
 	var wg sync.WaitGroup
 	var scanned int64
 
-	reader := bufio.NewReader(os.Stdin)
-	fmt.Print("Host: ")
-	hostName, _ := reader.ReadString('\n')
-	hostName = strings.TrimSpace(hostName)
-
-	fmt.Print("First port: ")
-	line, _ := reader.ReadString('\n')
-	firstPort, _ := strconv.Atoi(strings.TrimSpace(line))
-
-	fmt.Print("Last port: ")
-	line, _ = reader.ReadString('\n')
-	lastPort, _ := strconv.Atoi(strings.TrimSpace(line))
-	if lastPort == 0 || lastPort < firstPort {
-		lastPort = firstPort + 1024
-	}
-
-	totalPorts := lastPort - firstPort + 1
-	fmt.Printf("\nScanning %s [ports %d-%d]...\n", hostName, firstPort, lastPort)
-
 	wg.Add(workerCount)
 	for i := 0; i < workerCount; i++ {
-		go worker(ports, results, hostName, 400*time.Millisecond, &wg, &scanned)
+		go worker(ports, results, cfg.host, cfg.timeout, &wg, &scanned)
 	}
-
-	// Progress printer
-	done := make(chan bool)
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			default:
-				current := atomic.LoadInt64(&scanned)
-				fmt.Printf("\rProgress: %d/%d ports scanned", current, totalPorts)
-				time.Sleep(100 * time.Millisecond)
-			}
-		}
-	}()
 
 	// send ports to workers
 	go func() {
-		for port := firstPort; port <= lastPort; port++ {
+		for _, port := range cfg.ports {
 			ports <- port
 		}
 		close(ports) // signals that all the ports have been sent
 	}()
 
-	// collector goroutine so we can close the results channel when all the workers are done
+	// close the results channel once every worker is done
 	go func() {
-		wg.Wait()      // blocks until the counter returns to zero (all the workers to finish, call Done())
-		close(results) // closes the channel for sending -- not for receiving
+		wg.Wait()
+		close(results)
 	}()
 
-	for result := range results {
-		openPorts = append(openPorts, result)
-	}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
 
-	done <- true
-	fmt.Printf("\rProgress: %d/%d ports scanned\n", totalPorts, totalPorts)
-
-	sort.Slice(openPorts, func(i, j int) bool { return openPorts[i].port < openPorts[j].port })
-	fmt.Println("\n--- Scan Complete ---")
-	if len(openPorts) == 0 {
-		fmt.Println("No open ports found")
-	} else {
-		fmt.Printf("Scanned %d ports on %s\n", totalPorts, hostName)
-		fmt.Printf("Found %d open port(s):\n\n", len(openPorts))
-		fmt.Printf("  %-6s %-7s %-15s %s\n", "STATE", "PORT", "SERVICE", "BANNER")
-		for _, r := range openPorts {
-			fmt.Printf("  %-6s %-7d %-15s %s\n", "[OPEN]", r.port, serviceName(r.port), r.banner)
+	var open []scanResult
+	for {
+		select {
+		case result, more := <-results:
+			if !more {
+				fmt.Fprintf(progress, "\rProgress: %d/%d ports scanned\n", len(cfg.ports), len(cfg.ports))
+				sort.Slice(open, func(i, j int) bool { return open[i].port < open[j].port })
+				return open
+			}
+			open = append(open, result)
+		case <-ticker.C:
+			fmt.Fprintf(progress, "\rProgress: %d/%d ports scanned", atomic.LoadInt64(&scanned), len(cfg.ports))
 		}
 	}
-	fmt.Println()
+}
+
+// parseFlags reads the command line. With no arguments it asks instead.
+func parseFlags(args []string, in io.Reader, out, errOut io.Writer) (config, error) {
+	cfg := config{}
+	flags := flag.NewFlagSet("portscanner", flag.ContinueOnError)
+	flags.SetOutput(errOut)
+	flags.StringVar(&cfg.host, "host", "", "host name or IP address to scan")
+	portSpec := flags.String("ports", "1-1024", "ports to scan, e.g. 22,80,8000-8100")
+	flags.DurationVar(&cfg.timeout, "timeout", 400*time.Millisecond, "how long to wait for each connection")
+	flags.IntVar(&cfg.workers, "workers", runtime.NumCPU()*20, "how many ports to check at once")
+	if err := flags.Parse(args); err != nil {
+		return cfg, err
+	}
+
+	if len(args) == 0 {
+		reader := bufio.NewReader(in)
+		cfg.host = ask(reader, out, "Host: ")
+		if answer := ask(reader, out, "Ports [1-1024]: "); answer != "" {
+			*portSpec = answer
+		}
+	}
+
+	switch {
+	case flags.NArg() > 0:
+		return cfg, fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	case strings.TrimSpace(cfg.host) == "":
+		return cfg, errors.New("a host is required, e.g. -host localhost")
+	case cfg.timeout <= 0:
+		return cfg, errors.New("-timeout must be more than 0, e.g. 500ms")
+	case cfg.workers < 1:
+		return cfg, errors.New("-workers must be at least 1")
+	}
+	var err error
+	cfg.ports, err = parsePorts(*portSpec)
+	return cfg, err
+}
+
+func ask(reader *bufio.Reader, out io.Writer, question string) string {
+	fmt.Fprint(out, question)
+	line, _ := reader.ReadString('\n')
+	return strings.TrimSpace(line)
+}
+
+func printReport(out io.Writer, cfg config, open []scanResult) {
+	fmt.Fprintf(out, "\nScanned %d port(s) on %s\n", len(cfg.ports), cfg.host)
+	if len(open) == 0 {
+		fmt.Fprintln(out, "No open ports found")
+		return
+	}
+	fmt.Fprintf(out, "Found %d open port(s):\n\n", len(open))
+	fmt.Fprintf(out, "  %-6s %-7s %-15s %s\n", "STATE", "PORT", "SERVICE", "BANNER")
+	for _, r := range open {
+		fmt.Fprintf(out, "  %-6s %-7d %-15s %s\n", "[OPEN]", r.port, serviceName(r.port), r.banner)
+	}
+}
+
+// run is main without the exit, so tests can call it. It returns the exit
+// code: 0 for a finished scan, 1 for a failed one, 2 for wrong arguments.
+func run(args []string, in io.Reader, out, errOut io.Writer) int {
+	cfg, err := parseFlags(args, in, out, errOut)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintln(errOut, "Error:", err)
+		return 2
+	}
+
+	// Without this check, a typo in the name looks like "no open ports"
+	if _, err := net.LookupHost(cfg.host); err != nil {
+		fmt.Fprintf(errOut, "Error: cannot find host %q\n", cfg.host)
+		return 1
+	}
+
+	fmt.Fprint(errOut, banner+"\n")
+	printReport(out, cfg, scan(cfg, errOut))
+	return 0
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
