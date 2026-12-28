@@ -30,6 +30,8 @@ const banner = `
                     [ TCP Port Scanner ]
 `
 
+var version = "dev"
+
 // max length of a banner shown in the results
 const maxBannerLen = 60
 
@@ -125,6 +127,7 @@ type config struct {
 	workers int
 	rate    int // 0 = no limit
 	json    bool
+	version bool
 }
 
 // parsePorts reads "22,80,8000-8100"
@@ -320,9 +323,13 @@ func parseFlags(args []string, in io.Reader, out, errOut io.Writer) (config, err
 	flags.DurationVar(&cfg.timeout, "timeout", 400*time.Millisecond, "how long to wait for each connection")
 	flags.IntVar(&cfg.workers, "workers", runtime.NumCPU()*20, "how many ports to check at once")
 	flags.IntVar(&cfg.rate, "rate", 0, "most ports to check per second, 0 for no limit")
+	flags.BoolVar(&cfg.version, "version", false, "print the version")
 	flags.BoolVar(&cfg.json, "json", false, "print the results as JSON")
 	if err := flags.Parse(args); err != nil {
 		return cfg, err
+	}
+	if cfg.version {
+		return cfg, nil
 	}
 
 	if len(args) == 0 {
@@ -394,6 +401,11 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(errOut, "Error:", err)
 		return 2
+	}
+
+	if cfg.version {
+		fmt.Fprintln(out, "portscanner", version)
+		return 0
 	}
 
 	cfg.targets, err = parseHosts(cfg.hosts)

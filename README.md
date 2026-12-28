@@ -26,7 +26,14 @@ A shared atomic counter tracks progress without locks, and a `sync.WaitGroup` si
 
 ## Install
 
-Requires Go 1.25+.
+On Linux, download the file for your computer from the [releases page](https://github.com/Mohamed-Elwasila/Port-Scanner/releases) (`amd64` for most PCs, `arm64` for a Raspberry Pi), then:
+
+```bash
+tar -xzf portscanner-linux-amd64.tar.gz
+./portscanner -version
+```
+
+Or build it yourself, with Go 1.25+:
 
 ```bash
 git clone https://github.com/Mohamed-Elwasila/Port-Scanner.git
@@ -57,6 +64,7 @@ localhost (127.0.0.1): 2 open port(s)
 | `-timeout` | `400ms` | How long to wait for each connection |
 | `-workers` | 20 per CPU | How many ports to check at once |
 | `-rate` | no limit | Most ports to check per second |
+| `-version` | | Print the version |
 | `-json` | off | Print the results as JSON |
 
 Run it with no flags and it asks for the host and ports instead.
@@ -75,6 +83,15 @@ The exit code is 0 when the scan finished, 1 when a host is invalid or cannot be
 
 ```bash
 go test -v ./...
+```
+
+## Releasing
+
+Pushing a version tag makes GitHub build the Linux downloads:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 ## Author
