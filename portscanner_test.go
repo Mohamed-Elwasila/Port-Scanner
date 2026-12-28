@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
 	"net"
 	"reflect"
 	"strconv"
@@ -80,27 +82,26 @@ func TestScanPortOpenWithBanner(t *testing.T) {
 		c.Write([]byte("SSH-2.0-TestServer\r\n"))
 	})
 
-	open, banner := scanPort("127.0.0.1", port, time.Second)
+	got, open := scanPort("127.0.0.1", port, time.Second)
 	if !open {
 		t.Fatalf("expected port %d to be open", port)
 	}
-	if banner != "SSH-2.0-TestServer" {
-		t.Errorf("banner = %q, want %q", banner, "SSH-2.0-TestServer")
+	if got.Banner != "SSH-2.0-TestServer" {
+		t.Errorf("banner = %q, want %q", got.Banner, "SSH-2.0-TestServer")
 	}
 }
 
 func TestScanPortOpenSilent(t *testing.T) {
-	// a service that waits for the client to speak first, like HTTP
 	port := startListener(t, func(c net.Conn) {
 		time.Sleep(2 * bannerTimeout)
 	})
 
-	open, banner := scanPort("127.0.0.1", port, time.Second)
+	got, open := scanPort("127.0.0.1", port, time.Second)
 	if !open {
 		t.Fatalf("expected port %d to be open", port)
 	}
-	if banner != "" {
-		t.Errorf("banner = %q, want empty", banner)
+	if got.Banner != "" {
+		t.Errorf("banner = %q, want empty", got.Banner)
 	}
 }
 
@@ -113,7 +114,7 @@ func TestScanPortClosed(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
 
-	if open, _ := scanPort("127.0.0.1", port, time.Second); open {
+	if _, open := scanPort("127.0.0.1", port, time.Second); open {
 		t.Errorf("expected port %d to be closed", port)
 	}
 }
@@ -158,6 +159,7 @@ func TestRunRejectsBadArguments(t *testing.T) {
 		{"-host", "127.0.0.1", "-ports", "abc"},
 		{"-host", "127.0.0.1", "-workers", "0"},
 		{"-host", "127.0.0.1", "-timeout", "0s"},
+		{"-host", "127.0.0.1", "-rate", "-1"},
 		{"-host", "127.0.0.1", "extra"},
 		{"-nonsense"},
 	}
@@ -179,6 +181,26 @@ func TestRunReportsUnknownHost(t *testing.T) {
 	}
 }
 
+func TestRunPrintsOnlyJSON(t *testing.T) {
+	port := startListener(t, func(c net.Conn) { c.Write([]byte("SSH-2.0-TestServer\r\n")) })
+
+	var out, errOut bytes.Buffer
+	args := []string{"-host", "127.0.0.1", "-ports", strconv.Itoa(port), "-json"}
+	if code := run(args, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("exit code = %d: %s", code, errOut.String())
+	}
+	var got report
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+	want := []hostReport{{Host: "127.0.0.1", Address: "127.0.0.1", Open: []scanResult{
+		{Port: port, Service: serviceName(port), Banner: "SSH-2.0-TestServer"},
+	}}}
+	if got.HostsScanned != 1 || got.PortsPerHost != 1 || !reflect.DeepEqual(got.Hosts, want) {
+		t.Errorf("got %+v, want hosts %+v", got, want)
+	}
+}
+
 func TestRunAsksWhenThereAreNoArguments(t *testing.T) {
 	port := startListener(t, func(net.Conn) {})
 
@@ -187,7 +209,32 @@ func TestRunAsksWhenThereAreNoArguments(t *testing.T) {
 	if code := run(nil, answers, &out, &errOut); code != 0 {
 		t.Fatalf("exit code = %d: %s", code, errOut.String())
 	}
-	if !strings.Contains(out.String(), "Found 1 open port(s)") {
+	if !strings.Contains(out.String(), "127.0.0.1: 1 open port(s)") {
 		t.Errorf("unexpected output:\n%s", out.String())
+	}
+}
+
+func TestScanFindsPortsOnSeveralHosts(t *testing.T) {
+	port := startListener(t, func(c net.Conn) { c.Write([]byte("SSH-2.0-TestServer\r\n")) })
+
+	targets := []target{{"127.0.0.2", "127.0.0.2"}, {"local", "127.0.0.1"}}
+	hosts := scan(config{targets: targets, ports: []int{port}, timeout: time.Second, workers: 4}, io.Discard)
+	if len(hosts) != 1 || hosts[0].Host != "local" || len(hosts[0].Open) != 1 {
+		t.Errorf("got %+v, want one open port on local", hosts)
+	}
+}
+
+func TestRateLimit(t *testing.T) {
+	jobs := make(chan job)
+	cfg := config{targets: []target{{"a", "a"}, {"b", "b"}}, ports: []int{1, 2, 3, 4, 5}, rate: 50}
+	start := time.Now()
+	go sendJobs(cfg, jobs)
+	count := 0
+	for range jobs {
+		count++
+	}
+	// nine gaps of 20ms
+	if took := time.Since(start); count != 10 || took < 180*time.Millisecond || took > time.Second {
+		t.Errorf("sent %d jobs in %v, want 10 in about 180ms", count, took)
 	}
 }
