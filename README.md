@@ -1,13 +1,13 @@
 # Port Scanner
 
-A concurrent TCP port scanner I built from scratch in Go to learn network programming and concurrency. It scans hosts or whole networks, identifies common services, and grabs service banners. It uses only the standard library.
+A concurrent TCP port scanner I built from scratch in Go to learn network programming and concurrency. It scans hosts or whole networks, works out which services are running, and grabs their banners. It uses only the standard library.
 
 ## Features
 
 - Concurrent scanning with a worker pool of goroutines
 - Scans several hosts or a network range such as `192.168.1.0/24`
 - Optional rate limit, to go easy on a network
-- Service names for common ports (ssh, http, mysql, ...)
+- Service detection from the replies: SSH, HTTP, HTTPS/TLS, FTP, SMTP, POP3, IMAP, VNC, MySQL, MariaDB and Redis
 - Banner grabbing to show the software running on a port (e.g. `SSH-2.0-OpenSSH_9.6`)
 - Port lists and ranges, checked before the scan starts
 - JSON output for scripts
@@ -17,8 +17,10 @@ A concurrent TCP port scanner I built from scratch in Go to learn network progra
 ## How It Works
 
 1. Every host and port pair is sent through a channel to a pool of worker goroutines, slowed down by `-rate` if it is set.
-2. Each worker attempts a TCP connection with a timeout. If the port is open, it waits briefly for the service's greeting (the banner).
-3. Open ports are grouped by host, sorted and printed.
+2. Each worker attempts a TCP connection with a timeout. If the port is open, it waits briefly for the service to speak first, as SSH and MySQL do.
+3. If the service stays silent, the worker tries TLS, then a plain HTTP request. Ports 9100-9107 are skipped here, because printers print whatever they are sent.
+4. If the replies do not identify the service, its name is guessed from the port number and marked with `?`.
+5. Open ports are grouped by host, sorted and printed.
 
 A shared atomic counter tracks progress without locks, and a `sync.WaitGroup` signals when all workers have finished.
 
@@ -44,8 +46,8 @@ Scanned 1 host(s), 9000 port(s) each, in 1.0s
 
 localhost (127.0.0.1): 2 open port(s)
   PORT    SERVICE         BANNER
-  631     ipp
-  5678    unknown
+  631     https           CUPS/2.4 IPP/2.1
+  5678    http
 ```
 
 | Flag | Default | Meaning |
@@ -58,6 +60,8 @@ localhost (127.0.0.1): 2 open port(s)
 | `-json` | off | Print the results as JSON |
 
 Run it with no flags and it asks for the host and ports instead.
+
+In JSON, `detected` is `false` when the service is only a guess from the port number.
 
 Progress is written to the error stream, so JSON output can be piped:
 

@@ -30,8 +30,6 @@ const banner = `
                     [ TCP Port Scanner ]
 `
 
-const bannerTimeout = 1 * time.Second
-
 // max length of a banner shown in the results
 const maxBannerLen = 60
 
@@ -98,9 +96,10 @@ type job struct {
 
 // scanResult describes an open port found by a worker
 type scanResult struct {
-	Port    int    `json:"port"`
-	Service string `json:"service"`
-	Banner  string `json:"banner,omitempty"`
+	Port     int    `json:"port"`
+	Service  string `json:"service"`
+	Detected bool   `json:"detected"`
+	Banner   string `json:"banner,omitempty"`
 
 	target target
 }
@@ -220,10 +219,12 @@ func scanPort(address string, port int, timeout time.Duration) (result scanResul
 	}
 	defer conn.Close()
 
-	conn.SetReadDeadline(time.Now().Add(bannerTimeout))
-	buf := make([]byte, 256)
-	n, _ := conn.Read(buf)
-	return scanResult{Port: port, Service: serviceName(port), Banner: cleanBanner(buf[:n])}, true
+	result = scanResult{Port: port, Detected: true}
+	result.Service, result.Banner = detect(conn, port, dial)
+	if result.Service == "" {
+		result.Service, result.Detected = serviceName(port), false
+	}
+	return result, true
 }
 
 func worker(jobs <-chan job, results chan<- scanResult, timeout time.Duration, wg *sync.WaitGroup, scanned *int64) {
@@ -361,6 +362,7 @@ func printReport(out io.Writer, r report) {
 		fmt.Fprintln(out, "No open ports found")
 		return
 	}
+	guessed := false
 	for _, host := range r.Hosts {
 		name := host.Host
 		if host.Address != name {
@@ -369,9 +371,17 @@ func printReport(out io.Writer, r report) {
 		fmt.Fprintf(out, "\n%s: %d open port(s)\n", name, len(host.Open))
 		fmt.Fprintf(out, "  %-7s %-15s %s\n", "PORT", "SERVICE", "BANNER")
 		for _, result := range host.Open {
-			line := fmt.Sprintf("  %-7d %-15s %s", result.Port, result.Service, result.Banner)
+			service := result.Service
+			if !result.Detected && service != "unknown" {
+				service += "?"
+				guessed = true
+			}
+			line := fmt.Sprintf("  %-7d %-15s %s", result.Port, service, result.Banner)
 			fmt.Fprintln(out, strings.TrimRight(line, " "))
 		}
+	}
+	if guessed {
+		fmt.Fprintln(out, "\n? = guessed from the port number")
 	}
 }
 

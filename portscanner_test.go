@@ -86,22 +86,22 @@ func TestScanPortOpenWithBanner(t *testing.T) {
 	if !open {
 		t.Fatalf("expected port %d to be open", port)
 	}
-	if got.Banner != "SSH-2.0-TestServer" {
-		t.Errorf("banner = %q, want %q", got.Banner, "SSH-2.0-TestServer")
+	if got.Banner != "SSH-2.0-TestServer" || got.Service != "ssh" || !got.Detected {
+		t.Errorf("got %+v, want a detected ssh service", got)
 	}
 }
 
 func TestScanPortOpenSilent(t *testing.T) {
 	port := startListener(t, func(c net.Conn) {
-		time.Sleep(2 * bannerTimeout)
+		time.Sleep(4 * bannerTimeout)
 	})
 
 	got, open := scanPort("127.0.0.1", port, time.Second)
 	if !open {
 		t.Fatalf("expected port %d to be open", port)
 	}
-	if got.Banner != "" {
-		t.Errorf("banner = %q, want empty", got.Banner)
+	if got.Banner != "" || got.Detected {
+		t.Errorf("got %+v, want nothing detected", got)
 	}
 }
 
@@ -194,7 +194,7 @@ func TestRunPrintsOnlyJSON(t *testing.T) {
 		t.Fatalf("output is not JSON: %v", err)
 	}
 	want := []hostReport{{Host: "127.0.0.1", Address: "127.0.0.1", Open: []scanResult{
-		{Port: port, Service: serviceName(port), Banner: "SSH-2.0-TestServer"},
+		{Port: port, Service: "ssh", Detected: true, Banner: "SSH-2.0-TestServer"},
 	}}}
 	if got.HostsScanned != 1 || got.PortsPerHost != 1 || !reflect.DeepEqual(got.Hosts, want) {
 		t.Errorf("got %+v, want hosts %+v", got, want)
